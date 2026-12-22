@@ -724,6 +724,136 @@
     };
 
     /* ------------------------------------------------------------------------
+       UNIVERSAL BACK NAVIGATION & EXIT MANAGEMENT V1.0
+       ------------------------------------------------------------------------ */
+    const NAV_BACK_MANAGER = {
+      active: false,
+      routeStack: [],
+      modalEntry: false,
+      drawerEntry: false,
+      ignoreNextPop: false,
+      handlingPop: false
+    };
+
+    function initializeUniversalBackNavigation() {
+      NAV_BACK_MANAGER.active = true;
+      NAV_BACK_MANAGER.routeStack = [];
+      NAV_BACK_MANAGER.modalEntry = false;
+      NAV_BACK_MANAGER.drawerEntry = false;
+      NAV_BACK_MANAGER.ignoreNextPop = false;
+      history.replaceState({ lenteraBackGuard: true, route: APP_STATE.currentRoute || 'dashboard' }, '', location.href);
+    }
+
+    function resetUniversalBackNavigation() {
+      NAV_BACK_MANAGER.active = false;
+      NAV_BACK_MANAGER.routeStack = [];
+      NAV_BACK_MANAGER.modalEntry = false;
+      NAV_BACK_MANAGER.drawerEntry = false;
+      NAV_BACK_MANAGER.ignoreNextPop = false;
+      try { history.replaceState({ lenteraLogin: true }, '', location.pathname + location.search); } catch (e) {}
+    }
+
+    function isElementVisible(id) {
+      const el = document.getElementById(id);
+      return !!el && !el.classList.contains('hidden');
+    }
+
+    function pushBackOverlay(kind) {
+      if (!NAV_BACK_MANAGER.active || NAV_BACK_MANAGER.handlingPop) return;
+      if (kind === 'modal' && !NAV_BACK_MANAGER.modalEntry) {
+        NAV_BACK_MANAGER.modalEntry = true;
+        history.pushState({ lenteraBackOverlay: 'modal' }, '', location.href);
+      } else if (kind === 'drawer' && !NAV_BACK_MANAGER.drawerEntry) {
+        NAV_BACK_MANAGER.drawerEntry = true;
+        history.pushState({ lenteraBackOverlay: 'drawer' }, '', location.href);
+      }
+    }
+
+    function consumeOverlayHistory(kind, fromPop) {
+      const key = kind === 'modal' ? 'modalEntry' : 'drawerEntry';
+      if (!NAV_BACK_MANAGER[key]) return;
+      NAV_BACK_MANAGER[key] = false;
+      if (!fromPop && NAV_BACK_MANAGER.active) {
+        NAV_BACK_MANAGER.ignoreNextPop = true;
+        history.back();
+      }
+    }
+
+    function handleUniversalPopState() {
+      if (!NAV_BACK_MANAGER.active || NAV_BACK_MANAGER.handlingPop) return;
+      if (NAV_BACK_MANAGER.ignoreNextPop) {
+        NAV_BACK_MANAGER.ignoreNextPop = false;
+        return;
+      }
+      // CBT memiliki handler anti-kecurangan sendiri; handler CBT menangani
+      // overlay terlebih dahulu dan mencatat pelanggaran hanya jika overlay tertutup.
+      if (APP_STATE.activeExamSession) return;
+
+      NAV_BACK_MANAGER.handlingPop = true;
+      try {
+        if (isElementVisible('global-modal-backdrop')) {
+          closeModal(true);
+          return;
+        }
+        if (isElementVisible('mobile-drawer-backdrop')) {
+          closeMobileDrawer(true);
+          return;
+        }
+
+        const stack = NAV_BACK_MANAGER.routeStack;
+        if (stack.length > 1) {
+          stack.pop();
+          const previousRoute = stack[stack.length - 1];
+          navigateTo(previousRoute, { fromBack: true });
+          return;
+        }
+
+        if (APP_STATE.currentRoute && APP_STATE.currentRoute !== 'dashboard') {
+          NAV_BACK_MANAGER.routeStack = ['dashboard'];
+          navigateTo('dashboard', { fromBack: true });
+          return;
+        }
+
+        // Pasang kembali guard sebelum menampilkan dialog agar browser tidak keluar.
+        history.pushState({ lenteraBackGuard: true, route: 'dashboard' }, '', location.href);
+        showUniversalExitConfirmation();
+      } finally {
+        NAV_BACK_MANAGER.handlingPop = false;
+      }
+    }
+
+    function showUniversalExitConfirmation() {
+      if (!APP_STATE.token || !APP_STATE.user) return;
+      if (isElementVisible('global-modal-backdrop')) return;
+      openConfirmModal(
+        'KONFIRMASI KELUAR',
+        'Apakah Anda yakin ingin keluar dari aplikasi?',
+        'KELUAR',
+        'rose',
+        function () { performUniversalLogout(); }
+      );
+      const cancel = document.querySelector('#modal-footer button');
+      if (cancel) cancel.textContent = 'BATAL';
+    }
+
+    function performUniversalLogout() {
+      if (!APP_STATE.token) return;
+      const token = APP_STATE.token;
+      const finishLogout = function (response) {
+        if (response && response.success) {
+          clearLocalSessionAndReturnLogin('Anda telah keluar dari aplikasi.');
+        } else {
+          showToast((response && response.message) || 'Logout belum berhasil. Periksa koneksi lalu coba kembali.', 'error');
+        }
+      };
+      callServer('logoutUser', [token], { showLoader: true, loaderText: 'Mengakhiri sesi...' })
+        .then(finishLogout)
+        .catch(function () { showToast('Tidak dapat menghubungi server. Sesi lokal dipertahankan.', 'error'); });
+    }
+
+    window.addEventListener('popstate', handleUniversalPopState);
+
+    /* ------------------------------------------------------------------------
        B. INISIALISASI HALAMAN & PEMULIHAN SESI REFRESH (STANDAR 23 & 28)
        ------------------------------------------------------------------------ */
     window.addEventListener('DOMContentLoaded', function () {
@@ -1082,19 +1212,25 @@
 
     function confirmLogout() {
       const inCbt = !!APP_STATE.activeExamSession;
-      const title = inCbt ? 'Keluar saat mengerjakan evaluasi?' : 'Keluar dari LENTERA?';
+      const title = inCbt ? 'Keluar saat mengerjakan evaluasi?' : 'KONFIRMASI KELUAR';
       const message = inCbt
         ? 'PERINGATAN: waktu kuis/ujian akan tetap berjalan meskipun Anda keluar. Jawaban yang telah tersimpan di server tetap aman. Jika masuk kembali, Anda melanjutkan dengan sisa waktu yang sama.'
-        : 'Apakah Anda yakin ingin mengakhiri sesi dan keluar dari aplikasi?';
-      openConfirmModal(title,message,inCbt?'Tetap Keluar':'Ya, Keluar Sekarang','rose',function(){
+        : 'Apakah Anda yakin ingin keluar dari aplikasi?';
+      openConfirmModal(title,message,inCbt?'KELUAR':'KELUAR','rose',function(){
         const token=APP_STATE.token;
         const savePromise = inCbt ? flushCbtServerSave() : Promise.resolve();
-        savePromise.finally(function(){
-          callServer('logoutUser',[token],{showLoader:true,loaderText:'Mengakhiri sesi...'}).finally(function(){
+        savePromise.then(function(){
+          return callServer('logoutUser',[token],{showLoader:true,loaderText:'Mengakhiri sesi...'});
+        }).then(function(response){
+          if (response && response.success) {
             clearLocalSessionAndReturnLogin(inCbt ? 'Anda telah keluar. Waktu evaluasi tetap berjalan.' : 'Anda telah keluar dari sistem.');
-          });
-        });
+          } else {
+            showToast((response && response.message) || 'Logout belum berhasil. Sesi tetap aktif.', 'error');
+          }
+        }).catch(function(){ showToast('Logout gagal karena koneksi. Sesi tetap aktif.', 'error'); });
       });
+      const cancelButton = document.querySelector('#modal-footer button');
+      if (cancelButton) cancelButton.textContent = 'BATAL';
     }
 
     // Bersihkan seluruh state yang terikat pada akun. Draft CBT lokal sengaja
@@ -1151,6 +1287,7 @@
 
     function clearLocalSessionAndReturnLogin(toastMsg) {
       SESSION_EXPIRED_MODAL_ACTIVE = false;
+      resetUniversalBackNavigation();
       resetUserScopedAppState();
       localStorage.removeItem(STORAGE_KEYS.TOKEN);
       localStorage.removeItem(STORAGE_KEYS.ROUTE);
@@ -1202,6 +1339,7 @@
 
           applyShellBrandingAndUser();
           renderNavigationMenus();
+          initializeUniversalBackNavigation();
 
           document.getElementById('app-login-view').classList.add('hidden');
           document.getElementById('app-shell-view').classList.remove('hidden');
@@ -1340,24 +1478,35 @@
 
     function openMobileDrawer() {
       document.getElementById('mobile-drawer-backdrop').classList.remove('hidden');
+      pushBackOverlay('drawer');
     }
 
-    function closeMobileDrawer() {
+    function closeMobileDrawer(fromPop) {
       document.getElementById('mobile-drawer-backdrop').classList.add('hidden');
+      consumeOverlayHistory('drawer', !!fromPop);
     }
 
     /* ------------------------------------------------------------------------
        F. ROUTER SPA & PERPINDAHAN MODUL
        ------------------------------------------------------------------------ */
-    function navigateTo(routeId) {
+    function navigateTo(routeId, navigationOptions) {
       if (APP_STATE.activeExamSession && routeId !== 'evaluasi') {
         showToast('Selesaikan atau kumpulkan evaluasi yang sedang berlangsung terlebih dahulu.', 'warning');
         return;
       }
 
+      const navOpts = navigationOptions || {};
       const container = document.getElementById('main-content-container');
       const previousRoute = APP_STATE.currentRoute;
       const now = Date.now();
+
+      // Riwayat route SPA disimpan sejalan dengan Browser History API.
+      if (NAV_BACK_MANAGER.active && !navOpts.fromBack && previousRoute !== routeId) {
+        NAV_BACK_MANAGER.routeStack.push(routeId);
+        history.pushState({ lenteraRoute: routeId }, '', location.href);
+      } else if (NAV_BACK_MANAGER.active && navOpts.fromBack) {
+        // popstate sudah memindahkan posisi browser; jangan membuat entry baru.
+      }
 
       // Klik menu yang sedang aktif tidak perlu membangun ulang halaman.
       if (previousRoute === routeId && container && container.childNodes.length) {
@@ -3513,6 +3662,8 @@ function loadRemedialList() {
       },true);
       history.pushState({lenteraCbt:true},'','#cbt');
       window.addEventListener('popstate',function(){
+        if (isElementVisible('global-modal-backdrop')) { closeModal(true); return; }
+        if (isElementVisible('mobile-drawer-backdrop')) { closeMobileDrawer(true); return; }
         if(APP_STATE.activeExamSession){registerCbtViolation('MENEKAN_TOMBOL_BACK');history.pushState({lenteraCbt:true},'','#cbt');}
       });
     }
@@ -5640,14 +5791,16 @@ function renderNilaiDanLaporanView(container) {
         footerEl.classList.add('hidden');
       }
       document.getElementById('global-modal-backdrop').classList.remove('hidden');
+      pushBackOverlay('modal');
     }
 
-    function closeModal() {
+    function closeModal(fromPop) {
       if (APP_STATE.announcementPopupActive) {
         APP_STATE.announcementPopupActive = false;
         APP_STATE.announcementPopupQueue = [];
       }
       document.getElementById('global-modal-backdrop').classList.add('hidden');
+      consumeOverlayHistory('modal', !!fromPop);
     }
 
     function openConfirmModal(title, message, confirmLabel, colorTheme, onConfirm) {
