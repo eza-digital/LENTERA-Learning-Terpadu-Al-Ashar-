@@ -5558,10 +5558,10 @@ function renderNilaiDanLaporanView(container) {
        P. TEMPLATE CSV DOWNLOADERS (STANDAR 38)
        ------------------------------------------------------------------------ */
     function downloadTemplateUsersCsv() {
+      // Template aman: hanya header kolom, tanpa contoh akun atau kata sandi.
+      // Data akun diisi sendiri oleh Admin sebelum proses impor.
       const content =
-        'username,password,nama_lengkap,role,nomor_induk,id_kelas,jenis_kelamin\r\n' +
-        'SISWA003,siswa123,Muhammad Bilal Al-Fatih,SISWA,202604003,KLS-04A,L\r\n' +
-        'GURU002,guru123,Ustaz Ahmad Fauzi S.Pd.,GURU,199001012018011002,,L';
+        'username,password,nama_lengkap,role,nomor_induk,id_kelas,jenis_kelamin\r\n';
       downloadTextFile('TEMPLATE_IMPORT_AKUN_LENTERA.csv', content, 'text/csv;charset=utf-8;');
     }
 
