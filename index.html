@@ -784,7 +784,11 @@
     function installUniversalBackNavigation() {
       if (UNIVERSAL_BACK_HANDLER_INSTALLED) return;
       UNIVERSAL_BACK_HANDLER_INSTALLED = true;
+      // Ganti state halaman saat ini, lalu tambahkan satu entri guard di atasnya.
+      // Tanpa pushState awal, Back pertama dapat meninggalkan dokumen sebelum
+      // popstate sempat ditangani oleh aplikasi (terutama pada Android Chrome).
       syncUniversalHistoryState('login', 'login');
+      rearmUniversalBackGuard();
 
       window.addEventListener('popstate', function () {
         // Tidak ada sesi aktif: jangan pernah memulihkan shell/dashboard dari history.
