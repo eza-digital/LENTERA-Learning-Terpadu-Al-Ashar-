@@ -632,9 +632,10 @@
       // Bertambah setiap pergantian identitas sesi agar respons async akun lama
       // tidak boleh mengubah DOM/state milik akun yang baru.
       sessionEpoch: 0,
+      backNavReady: false,
+      backNavSessionEpoch: 0,
       token: null,
       user: null,
-      logoutInProgress: false,
       school: {
         appName: 'LENTERA',
         appFullName: "Learning Terpadu Al-'Ashar",
@@ -728,121 +729,9 @@
        B. INISIALISASI HALAMAN & PEMULIHAN SESI REFRESH (STANDAR 23 & 28)
        ------------------------------------------------------------------------ */
     window.addEventListener('DOMContentLoaded', function () {
-      installUniversalBackNavigation();
+      installAppDeviceBackHandler();
       initAppBootstrap();
     });
-
-    /* ------------------------------------------------------------------------
-       UNIVERSAL BACK NAVIGATION & EXIT MANAGEMENT
-       Satu handler popstate terpusat untuk SPA, modal, drawer, CBT, dan logout.
-       ------------------------------------------------------------------------ */
-    let UNIVERSAL_BACK_HANDLER_INSTALLED = false;
-
-    function getUniversalBackState(view, route) {
-      return {
-        lenteraBackGuard: true,
-        view: view || (APP_STATE.user ? 'app' : 'login'),
-        route: route || (APP_STATE.user ? APP_STATE.currentRoute : 'login'),
-        sessionEpoch: Number(APP_STATE.sessionEpoch) || 0
-      };
-    }
-
-    function syncUniversalHistoryState(view, route) {
-      try {
-        history.replaceState(
-          getUniversalBackState(view, route),
-          '',
-          window.location.href
-        );
-      } catch (err) {
-        console.warn('LENTERA: gagal menyinkronkan browser history.', err);
-      }
-    }
-
-    function rearmUniversalBackGuard() {
-      try {
-        history.pushState(
-          getUniversalBackState(APP_STATE.user ? 'app' : 'login', APP_STATE.user ? APP_STATE.currentRoute : 'login'),
-          '',
-          window.location.href
-        );
-      } catch (err) {
-        console.warn('LENTERA: gagal mengaktifkan kembali back guard.', err);
-      }
-    }
-
-    function isUniversalModalOpen() {
-      const el = document.getElementById('global-modal-backdrop');
-      return !!(el && !el.classList.contains('hidden'));
-    }
-
-    function isUniversalDrawerOpen() {
-      const el = document.getElementById('mobile-drawer-backdrop');
-      return !!(el && !el.classList.contains('hidden'));
-    }
-
-    function installUniversalBackNavigation() {
-      if (UNIVERSAL_BACK_HANDLER_INSTALLED) return;
-      UNIVERSAL_BACK_HANDLER_INSTALLED = true;
-      // Ganti state halaman saat ini, lalu tambahkan satu entri guard di atasnya.
-      // Tanpa pushState awal, Back pertama dapat meninggalkan dokumen sebelum
-      // popstate sempat ditangani oleh aplikasi (terutama pada Android Chrome).
-      syncUniversalHistoryState('login', 'login');
-      rearmUniversalBackGuard();
-
-      window.addEventListener('popstate', function () {
-        // Tidak ada sesi aktif: jangan pernah memulihkan shell/dashboard dari history.
-        if (!APP_STATE.token || !APP_STATE.user) {
-          localStorage.removeItem(STORAGE_KEYS.ROUTE);
-          showLoginView();
-          syncUniversalHistoryState('login', 'login');
-          rearmUniversalBackGuard();
-          return;
-        }
-
-        // Prioritas khusus CBT: pertahankan proteksi anti-cheating yang sudah ada.
-        // Back selama ujian tetap dicatat sebagai pelanggaran, bukan navigasi biasa.
-        if (APP_STATE.activeExamSession) {
-          registerCbtViolation('MENEKAN_TOMBOL_BACK');
-          rearmUniversalBackGuard();
-          return;
-        }
-
-        // Prioritas 1: modal/popup ditutup terlebih dahulu.
-        if (isUniversalModalOpen()) {
-          closeModal();
-          rearmUniversalBackGuard();
-          return;
-        }
-
-        // Prioritas 2: drawer/sidebar mobile ditutup terlebih dahulu.
-        if (isUniversalDrawerOpen()) {
-          closeMobileDrawer();
-          rearmUniversalBackGuard();
-          return;
-        }
-
-        // Prioritas 3-4: halaman sekunder/menu selain Dashboard kembali ke Dashboard.
-        // Detail pada LENTERA saat ini ditampilkan melalui modal, yang ditangani di atas.
-        if (APP_STATE.currentRoute && APP_STATE.currentRoute !== 'dashboard') {
-          navigateTo('dashboard');
-          rearmUniversalBackGuard();
-          return;
-        }
-
-        // Prioritas 5: di Dashboard, tahan browser agar tidak meninggalkan aplikasi.
-        rearmUniversalBackGuard();
-        confirmLogout();
-      });
-
-      // Jika halaman dipulihkan dari BFCache setelah logout, paksa tampilan Login.
-      window.addEventListener('pageshow', function () {
-        if (!localStorage.getItem(STORAGE_KEYS.TOKEN) && !APP_STATE.user) {
-          showLoginView();
-          syncUniversalHistoryState('login', 'login');
-        }
-      });
-    }
 
     function initAppBootstrap() {
       // Muat konfigurasi publik sekolah untuk halaman login (Logo #1)
@@ -1195,63 +1084,20 @@
     }
 
     function confirmLogout() {
-      if (APP_STATE.logoutInProgress) return;
       const inCbt = !!APP_STATE.activeExamSession;
+      const title = inCbt ? 'Keluar saat mengerjakan evaluasi?' : 'Keluar dari LENTERA?';
       const message = inCbt
-        ? 'Apakah Anda yakin ingin keluar dari aplikasi? Waktu evaluasi tetap berjalan. Jawaban yang sudah tersimpan di server tetap aman.'
-        : 'Apakah Anda yakin ingin keluar dari aplikasi?';
-      const bodyHtml = '<p class="text-sm text-slate-700 leading-relaxed">' + escapeHtml(message) + '</p>';
-      const footerHtml =
-        '<button type="button" id="universal-exit-cancel" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold">BATAL</button>' +
-        '<button type="button" id="universal-exit-confirm" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm">KELUAR</button>';
-
-      openModal('KONFIRMASI KELUAR', '', bodyHtml, footerHtml);
-      document.getElementById('universal-exit-cancel').onclick = function () {
-        closeModal();
-      };
-      document.getElementById('universal-exit-confirm').onclick = function () {
-        closeModal();
-        performUniversalLogout(inCbt);
-      };
-    }
-
-    function performUniversalLogout(inCbt) {
-      if (APP_STATE.logoutInProgress) return;
-      const token = APP_STATE.token;
-      if (!token) {
-        clearLocalSessionAndReturnLogin('Anda telah keluar dari aplikasi.');
-        return;
-      }
-
-      APP_STATE.logoutInProgress = true;
-      const confirmBtn = document.getElementById('universal-exit-confirm');
-      if (confirmBtn) {
-        confirmBtn.disabled = true;
-        confirmBtn.textContent = 'MEMPROSES...';
-      }
-
-      const savePromise = inCbt ? flushCbtServerSave() : Promise.resolve();
-      savePromise
-        .then(function () {
-          return callServer('logoutUser', [token], {
-            showLoader: true,
-            loaderText: 'Mengakhiri sesi...'
+        ? 'PERINGATAN: waktu kuis/ujian akan tetap berjalan meskipun Anda keluar. Jawaban yang telah tersimpan di server tetap aman. Jika masuk kembali, Anda melanjutkan dengan sisa waktu yang sama.'
+        : 'Apakah Anda yakin ingin mengakhiri sesi dan keluar dari aplikasi?';
+      openConfirmModal(title,message,inCbt?'Tetap Keluar':'Ya, Keluar Sekarang','rose',function(){
+        const token=APP_STATE.token;
+        const savePromise = inCbt ? flushCbtServerSave() : Promise.resolve();
+        savePromise.finally(function(){
+          callServer('logoutUser',[token],{showLoader:true,loaderText:'Mengakhiri sesi...'}).finally(function(){
+            clearLocalSessionAndReturnLogin(inCbt ? 'Anda telah keluar. Waktu evaluasi tetap berjalan.' : 'Anda telah keluar dari sistem.');
           });
-        })
-        .then(function (res) {
-          if (!res || res.success !== true) {
-            APP_STATE.logoutInProgress = false;
-            showToast((res && res.message) || 'Logout belum berhasil. Periksa koneksi, lalu coba kembali.', 'error');
-            return;
-          }
-          clearLocalSessionAndReturnLogin(inCbt
-            ? 'Anda telah keluar. Waktu evaluasi tetap berjalan.'
-            : 'Anda telah keluar dari aplikasi.');
-        })
-        .catch(function (err) {
-          APP_STATE.logoutInProgress = false;
-          showToast((err && err.message) || 'Logout gagal karena koneksi bermasalah. Sesi Anda belum dihapus dari perangkat.', 'error');
         });
+      });
     }
 
     // Bersihkan seluruh state yang terikat pada akun. Draft CBT lokal sengaja
@@ -1268,7 +1114,6 @@
 
       APP_STATE.token = null;
       APP_STATE.user = null;
-      APP_STATE.logoutInProgress = false;
       APP_STATE.activeTaId = '';
       APP_STATE.tahunAjaranList = [];
       APP_STATE.kelasList = [];
@@ -1284,6 +1129,8 @@
       APP_STATE.remedialReminderLoading = false;
       APP_STATE.remedialReminderInFlight = false;
       APP_STATE.currentRoute = 'dashboard';
+      APP_STATE.backNavReady = false;
+      APP_STATE.backNavSessionEpoch = 0;
       APP_STATE.activeExamSession = null;
       APP_STATE.pendingExamStart = null;
       APP_STATE.examReturnRoute = 'evaluasi';
@@ -1315,8 +1162,6 @@
       closeModal();
       closeMobileDrawer();
       showLoginView();
-      syncUniversalHistoryState('login', 'login');
-      rearmUniversalBackGuard();
       if (toastMsg) showToast(toastMsg, 'info');
     }
 
@@ -1372,6 +1217,7 @@
           const roleMenus = ROLE_MENUS[APP_STATE.user.role] || ROLE_MENUS.SISWA;
           const validRoute = roleMenus.some(function (m) { return m.id === savedRoute; }) ? savedRoute : 'dashboard';
           if (!isRestore) localStorage.removeItem(STORAGE_KEYS.ROUTE);
+          initializeAppBackNavigation();
           navigateTo(validRoute);
           if (APP_STATE.announcementPopupQueue.length) {
             setTimeout(showNextPengumumanPopup, 450);
@@ -1507,9 +1353,95 @@
     }
 
     /* ------------------------------------------------------------------------
+       NAVIGASI TOMBOL KEMBALI PERANGKAT (ANDROID / BROWSER)
+       Adaptasi dari Index.html produksi GAS; API aplikasi tidak diubah.
+       ------------------------------------------------------------------------ */
+    function installAppDeviceBackHandler() {
+      if (window.__lenteraDeviceBackHandlerInstalled) return;
+      window.__lenteraDeviceBackHandlerInstalled = true;
+      window.addEventListener('popstate', handleAppDeviceBack);
+    }
+
+    function initializeAppBackNavigation() {
+      if (!APP_STATE.token || !APP_STATE.user) return;
+      APP_STATE.backNavReady = true;
+      APP_STATE.backNavSessionEpoch = APP_STATE.sessionEpoch;
+      history.pushState({ __lenteraBackNav: true, kind: 'guard', epoch: APP_STATE.sessionEpoch }, '', location.href);
+    }
+
+    function pushAppRouteHistory(routeId) {
+      if (!APP_STATE.backNavReady || !APP_STATE.token) return;
+      history.pushState({ __lenteraBackNav: true, kind: 'route', route: routeId, epoch: APP_STATE.sessionEpoch }, '', location.href);
+    }
+
+    function handleAppDeviceBack(event) {
+      if (!APP_STATE.backNavReady || !APP_STATE.token || !APP_STATE.user) return;
+      // CBT tetap ditangani oleh handler anti-kecurangan yang sudah ada.
+      if (APP_STATE.activeExamSession) return;
+      if (APP_STATE.backNavSessionEpoch !== APP_STATE.sessionEpoch) return;
+
+      const modal = document.getElementById('global-modal-backdrop');
+      const drawer = document.getElementById('mobile-drawer-backdrop');
+      const modalOpen = !!(modal && !modal.classList.contains('hidden'));
+      const drawerOpen = !!(drawer && !drawer.classList.contains('hidden'));
+
+      // Tutup satu lapisan teratas saja agar modal dan drawer tidak tertutup bersamaan.
+      if (modalOpen) {
+        closeModal();
+        pushAppRouteHistory(APP_STATE.currentRoute || 'dashboard');
+        return;
+      }
+      if (drawerOpen) {
+        closeMobileDrawer();
+        pushAppRouteHistory(APP_STATE.currentRoute || 'dashboard');
+        return;
+      }
+
+      const state = event && event.state;
+      if (state && state.__lenteraBackNav && state.kind === 'route' &&
+          state.epoch === APP_STATE.sessionEpoch && state.route) {
+        navigateTo(state.route, { fromDeviceHistory: true });
+        return;
+      }
+
+      if (APP_STATE.currentRoute !== 'dashboard') {
+        navigateTo('dashboard', { fromDeviceHistory: true });
+        return;
+      }
+
+      // Re-arm history supaya BATAL tetap berada di Dashboard.
+      pushAppRouteHistory('dashboard');
+      showAppExitConfirmation();
+    }
+
+    function showAppExitConfirmation() {
+      if (window.__lenteraExitConfirmationOpen) return;
+      window.__lenteraExitConfirmationOpen = true;
+      const body = '<p class="text-sm text-slate-700 leading-relaxed">Apakah Anda yakin ingin keluar dari LENTERA?</p>';
+      const footer =
+        '<button type="button" id="lentera-exit-cancel" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">BATAL</button>' +
+        '<button type="button" id="lentera-exit-confirm" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">KELUAR</button>';
+      openModal('KELUAR DARI APLIKASI?', '', body, footer);
+      document.getElementById('lentera-exit-cancel').onclick = function () {
+        closeModal();
+        window.__lenteraExitConfirmationOpen = false;
+      };
+      document.getElementById('lentera-exit-confirm').onclick = function () {
+        closeModal();
+        window.__lenteraExitConfirmationOpen = false;
+        const token = APP_STATE.token;
+        callServer('logoutUser', [token], { showLoader: true, loaderText: 'Mengakhiri sesi...' })
+          .finally(function () {
+            clearLocalSessionAndReturnLogin('Anda telah keluar dari sistem.');
+          });
+      };
+    }
+
+    /* ------------------------------------------------------------------------
        F. ROUTER SPA & PERPINDAHAN MODUL
        ------------------------------------------------------------------------ */
-    function navigateTo(routeId) {
+    function navigateTo(routeId, options) {
+      options = options || {};
       if (APP_STATE.activeExamSession && routeId !== 'evaluasi') {
         showToast('Selesaikan atau kumpulkan evaluasi yang sedang berlangsung terlebih dahulu.', 'warning');
         return;
@@ -1525,6 +1457,9 @@
         return;
       }
 
+      // Klik menu biasa menambah riwayat; event popstate tidak membuat entri baru.
+      if (!options.fromDeviceHistory) pushAppRouteHistory(routeId);
+
       // Simpan DOM menu sebelumnya. DocumentFragment mempertahankan elemen dan state form.
       if (container && previousRoute && previousRoute !== routeId && container.childNodes.length && !APP_STATE.routeCacheSkipCurrent && !(previousRoute === 'evaluasi' && APP_STATE.activeExamSession)) {
         const fragment = document.createDocumentFragment();
@@ -1535,7 +1470,6 @@
       }
 
       APP_STATE.currentRoute = routeId;
-      if (APP_STATE.user && APP_STATE.token) syncUniversalHistoryState('app', routeId);
       if (APP_STATE.dashboardRefreshTimer) { clearInterval(APP_STATE.dashboardRefreshTimer); APP_STATE.dashboardRefreshTimer = null; }
       if (APP_STATE.remedialReminderTimer) { clearInterval(APP_STATE.remedialReminderTimer); APP_STATE.remedialReminderTimer = null; }
       localStorage.setItem(STORAGE_KEYS.ROUTE, routeId);
@@ -3672,7 +3606,10 @@ function loadRemedialList() {
         if((e.ctrlKey||e.metaKey)&&['c','u','p','s','a','v','x'].includes(k)){e.preventDefault();if(k==='c'||k==='u'||k==='v'||k==='x')registerCbtViolation('SHORTCUT_DILARANG_'+k.toUpperCase());}
         if(k==='printscreen'){e.preventDefault();registerCbtViolation('PRINT_SCREEN');}
       },true);
-      // Tombol Back selama CBT ditangani oleh Universal Back Navigation.
+      history.pushState({lenteraCbt:true},'','#cbt');
+      window.addEventListener('popstate',function(){
+        if(APP_STATE.activeExamSession){registerCbtViolation('MENEKAN_TOMBOL_BACK');history.pushState({lenteraCbt:true},'','#cbt');}
+      });
     }
 
     function registerCbtViolation(kind) {
@@ -5801,6 +5738,7 @@ function renderNilaiDanLaporanView(container) {
     }
 
     function closeModal() {
+      if (window.__lenteraExitConfirmationOpen) window.__lenteraExitConfirmationOpen = false;
       if (APP_STATE.announcementPopupActive) {
         APP_STATE.announcementPopupActive = false;
         APP_STATE.announcementPopupQueue = [];
