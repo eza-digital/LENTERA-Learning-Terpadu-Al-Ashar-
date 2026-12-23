@@ -308,6 +308,17 @@
       margin: 14mm;
     }
   </style>
+
+  <!-- LENTERA PWA V1: ikon dan metadata instalasi; tidak mengubah alur aplikasi. -->
+  <meta name="theme-color" content="#047857" />
+  <meta name="application-name" content="LENTERA" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="LENTERA" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+
 </head>
 <body class="antialiased selection:bg-emerald-100 selection:text-emerald-900">
 
@@ -6100,6 +6111,21 @@ function renderNilaiDanLaporanView(container) {
   } else {
     start();
   }
+})();
+</script>
+
+
+<!-- LENTERA PWA V1: registrasi service worker. Tidak mengintervensi API/CBT/session. -->
+<script>
+(function () {
+  'use strict';
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./service-worker.js', { scope: './' })
+      .catch(function (error) {
+        console.warn('[LENTERA PWA] Service Worker gagal didaftarkan:', error);
+      });
+  }, { once: true });
 })();
 </script>
 
