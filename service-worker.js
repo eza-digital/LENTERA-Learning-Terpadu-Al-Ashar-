@@ -1,7 +1,7 @@
-/* LENTERA PWA V1 — cache terbatas untuk app shell saja. */
+/* LENTERA PWA V1.1 — identitas terpisah; cache terbatas untuk app shell saja. */
 'use strict';
 const CACHE_PREFIX = 'lentera-pwa-';
-const CACHE_NAME = 'lentera-pwa-v1';
+const CACHE_NAME = 'lentera-pwa-v1-1';
 const APP_SHELL = [
   './index.html',
   './manifest.json',
