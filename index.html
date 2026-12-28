@@ -626,9 +626,6 @@
        ======================================================================== -->
   <div id="print-document-area"></div>
 
-  <!-- LENTERA Smart Cache: IndexedDB module, must load before SPA logic. -->
-  <script src="./LENTERA_SmartCache_IndexedDB_V1.js"></script>
-
   <!-- ========================================================================
        7. LOGIKA FRONTEND SPA LENTERA (VANILLA JS + GOOGLE.SCRIPT.RUN)
        ======================================================================== -->
@@ -702,24 +699,6 @@
       navigationPendingRequests: 0,
       navigationRenderSetupDone: false
     };
-
-    // Identitas cache dashboard mengikuti akun dan tahun ajaran aktif.
-    // ID kelas siswa ikut membatasi cache; ringkasan guru/admin tetap per akun.
-    function getLENTERACacheScope() {
-      const user = APP_STATE.user;
-      if (!user || !user.id_user || !user.role) return null;
-      return {
-        userId: user.id_user,
-        role: user.role,
-        taId: APP_STATE.activeTaId || '_',
-        classId: user.role === 'SISWA' ? (user.id_kelas || '_') : '_',
-        subjectId: '_'
-      };
-    }
-
-    function isLENTERASmartCacheReady() {
-      return !!(window.LENTERASmartCache && APP_STATE.user && APP_STATE.token);
-    }
 
     /* Definisi Menu Navigasi Berbasis Peran (Standar 26 & 27) */
     const ROLE_MENUS = {
@@ -1187,13 +1166,6 @@
     }
 
     function clearLocalSessionAndReturnLogin(toastMsg) {
-      // Hapus cache privat akun aktif. Kegagalan IndexedDB tidak boleh menghalangi logout.
-      const activeCacheScope = getLENTERACacheScope();
-      if (activeCacheScope && window.LENTERASmartCache) {
-        LENTERASmartCache.clearUser(activeCacheScope).catch(function (error) {
-          console.warn('[LENTERA Smart Cache] Pembersihan cache akun gagal:', error);
-        });
-      }
       SESSION_EXPIRED_MODAL_ACTIVE = false;
       resetUserScopedAppState();
       localStorage.removeItem(STORAGE_KEYS.TOKEN);
@@ -1231,12 +1203,6 @@
 
           const d = res.data;
           APP_STATE.user = d.user;
-          // Bersihkan record kedaluwarsa secara best-effort setelah identitas terverifikasi server.
-          if (window.LENTERASmartCache) {
-            LENTERASmartCache.clearExpired().catch(function (error) {
-              console.warn('[LENTERA Smart Cache] Pembersihan cache kedaluwarsa gagal:', error);
-            });
-          }
           APP_STATE.school = d.school;
           APP_STATE.activeTaId = d.activeTaId;
           APP_STATE.tahunAjaranList = d.tahunAjaranList || [];
@@ -1702,44 +1668,15 @@
       const requestToken = APP_STATE.token;
       const requestEpoch = APP_STATE.sessionEpoch;
       const requestedTaId = APP_STATE.activeTaId;
-      const cacheScope = getLENTERACacheScope();
       APP_STATE.dashboardRefreshInFlight = true;
-
-      // Cache hanya dipakai untuk mempercepat tampilan awal. Setelah itu server
-      // tetap menjadi sumber kebenaran dan selalu melakukan revalidasi.
-      const readCache = isLENTERASmartCacheReady() && cacheScope
-        ? LENTERASmartCache.get('dashboard', cacheScope, 'summary')
-            .then(function (cached) {
-              if (!cached || APP_STATE.token !== requestToken ||
-                  APP_STATE.sessionEpoch !== requestEpoch ||
-                  APP_STATE.activeTaId !== requestedTaId) return;
-              const payload = cached.data || {};
-              APP_STATE.dashboard = payload.dashboard || APP_STATE.dashboard;
-              if (Array.isArray(payload.pengumumanList)) {
-                APP_STATE.pengumumanAktifList = payload.pengumumanList;
-              }
-              if (APP_STATE.currentRoute === 'dashboard') updateDashboardComponents();
-              if (cached.expired) {
-                showToast('Menampilkan salinan dashboard yang sudah kedaluwarsa sambil menunggu sinkronisasi.', 'warning');
-              }
-            })
-            .catch(function (error) {
-              console.warn('[LENTERA Smart Cache] Cache dashboard gagal dibaca:', error);
-            })
-        : Promise.resolve();
-
-      readCache.then(function () {
-        if (APP_STATE.token !== requestToken || APP_STATE.sessionEpoch !== requestEpoch) return null;
-        return callServer('getDashboardData', [requestToken, requestedTaId], {
-          showLoader: !silent,
-          loaderText: 'Menyinkronkan ringkasan dashboard...'
-        });
+      callServer('getDashboardData', [requestToken, requestedTaId], {
+        showLoader: !silent,
+        loaderText: 'Menyinkronkan ringkasan dashboard...'
       }).then(function (res) {
-        if (!res) return;
         // Respons lama tidak boleh menimpa state akun/sesi/tahun pelajaran terbaru.
         if (APP_STATE.token !== requestToken || APP_STATE.sessionEpoch !== requestEpoch ||
             APP_STATE.activeTaId !== requestedTaId) return;
-        if (!res.success || !res.data) {
+        if (!res || !res.success || !res.data) {
           if (!silent) showToast((res && res.message) || 'Dashboard belum berhasil diperbarui.', 'error');
           return;
         }
@@ -1747,18 +1684,6 @@
         APP_STATE.pengumumanAktifList = res.data.pengumumanList || [];
         APP_STATE.dashboard = res.data.dashboard ||
           { cards: {}, chart: { labels: [], values: [] }, recentActivities: [] };
-
-        // Simpan hanya ringkasan dashboard akun aktif; tidak menyimpan token.
-        const latestScope = getLENTERACacheScope();
-        if (isLENTERASmartCacheReady() && latestScope) {
-          LENTERASmartCache.put('dashboard', latestScope, 'summary', {
-            dashboard: APP_STATE.dashboard,
-            pengumumanList: APP_STATE.pengumumanAktifList
-          }).catch(function (error) {
-            console.warn('[LENTERA Smart Cache] Cache dashboard gagal disimpan:', error);
-          });
-        }
-
         if (APP_STATE.currentRoute === 'dashboard') updateDashboardComponents();
         if (!silent) showToast('Dashboard berhasil disinkronkan dengan data terbaru.', 'success');
       }).catch(function () {
