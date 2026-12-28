@@ -626,6 +626,8 @@
        ======================================================================== -->
   <div id="print-document-area"></div>
 
+  <script src="./LENTERA_SmartCache_IndexedDB_V1.js"></script>
+
   <!-- ========================================================================
        7. LOGIKA FRONTEND SPA LENTERA (VANILLA JS + GOOGLE.SCRIPT.RUN)
        ======================================================================== -->
@@ -897,6 +899,51 @@
     // request lain yang berjalan secara bersamaan.
     let ACTIVE_PROCESS_LOADER_REQUESTS = 0;
 
+    // SMART CACHE: cache data baca terpilih per pengguna/role/TA/kelas/mapel.
+    // Backend tetap menjadi sumber kebenaran; seluruh operasi tulis tetap online.
+    function getLENTERASmartCacheContext(fnName, args) {
+      if (!window.LENTERASmartCache || !APP_STATE.user) return null;
+      const user = APP_STATE.user;
+      const filter = args && args[1] && typeof args[1] === 'object' ? args[1] : {};
+      const allowed = {
+        getDashboardData: 'dashboard',
+        getMateriList: 'materi',
+        getTugasList: 'tugas',
+        getEvaluasiList: 'evaluasi'
+      };
+      const store = allowed[fnName];
+      if (!store) return null;
+      const scope = {
+        userId: user.id || user.id_user || user.username,
+        role: user.role,
+        taId: filter.id_ta || args[1] || APP_STATE.activeTaId || '_',
+        classId: filter.id_kelas || user.id_kelas || '_',
+        subjectId: filter.id_mapel || '_'
+      };
+      if (!scope.userId || !scope.role) return null;
+      const itemKey = fnName === 'getDashboardData' ? 'main' : JSON.stringify(filter);
+      return { store: store, scope: scope, itemKey: itemKey };
+    }
+
+    function saveLENTERASmartCache(fnName, args, response) {
+      const ctx = getLENTERASmartCacheContext(fnName, args);
+      if (!ctx || !response || response.success !== true || !window.LENTERASmartCache) return Promise.resolve();
+      return window.LENTERASmartCache.put(ctx.store, ctx.scope, ctx.itemKey, response)
+        .catch(function (error) { console.warn('[LENTERA Smart Cache] Gagal menyimpan cache:', error); });
+    }
+
+    function readLENTERASmartCache(fnName, args) {
+      const ctx = getLENTERASmartCacheContext(fnName, args);
+      if (!ctx || !window.LENTERASmartCache) return Promise.resolve(null);
+      return window.LENTERASmartCache.get(ctx.store, ctx.scope, ctx.itemKey, { allowExpired: true })
+        .then(function (record) {
+          if (!record || !record.data || record.data.success !== true) return null;
+          const cached = Object.assign({}, record.data, { _fromSmartCache: true, _cacheExpired: record.expired });
+          return cached;
+        })
+        .catch(function (error) { console.warn('[LENTERA Smart Cache] Gagal membaca cache:', error); return null; });
+    }
+
     function callServer(fnName, args, options) {
       const opts = Object.assign({ showLoader: true, loaderText: 'Memproses data...' }, options || {});
       // Ikat setiap request ke identitas sesi saat request dikirim. Respons dari
@@ -962,7 +1009,7 @@
               if (!response || typeof response !== 'object') {
                 throw new Error('Server mengembalikan respons kosong atau tidak valid.');
               }
-              return response;
+              return saveLENTERASmartCache(fnName, args, response).then(function () { return response; });
             });
           })
           .then(function (response) {
@@ -990,11 +1037,18 @@
               finishNavigationRequestOnce();
               return;
             }
-            finishProcessLoaderOnce();
-            const msg = err && err.message ? err.message : 'Terjadi gangguan komunikasi dengan server.';
-            showToast(msg, 'error');
-            finishNavigationRequestOnce();
-            reject(err);
+            readLENTERASmartCache(fnName, args).then(function (cachedResponse) {
+              finishProcessLoaderOnce();
+              if (cachedResponse && APP_STATE.token === requestToken) {
+                showToast('Koneksi terganggu. Menampilkan data tersimpan; data mungkin belum terbaru.', 'warning');
+                resolve(cachedResponse);
+              } else {
+                const msg = err && err.message ? err.message : 'Terjadi gangguan komunikasi dengan server.';
+                showToast(msg, 'error');
+                reject(err);
+              }
+              finishNavigationRequestOnce();
+            });
           });
       });
     }
@@ -1167,6 +1221,16 @@
 
     function clearLocalSessionAndReturnLogin(toastMsg) {
       SESSION_EXPIRED_MODAL_ACTIVE = false;
+      const oldUser = APP_STATE.user;
+      if (oldUser && window.LENTERASmartCache) {
+        window.LENTERASmartCache.clearUser({
+          userId: oldUser.id || oldUser.id_user || oldUser.username,
+          role: oldUser.role,
+          taId: APP_STATE.activeTaId || '_',
+          classId: oldUser.id_kelas || '_',
+          subjectId: '_'
+        }).catch(function (error) { console.warn('[LENTERA Smart Cache] Pembersihan cache akun gagal:', error); });
+      }
       resetUserScopedAppState();
       localStorage.removeItem(STORAGE_KEYS.TOKEN);
       localStorage.removeItem(STORAGE_KEYS.ROUTE);
