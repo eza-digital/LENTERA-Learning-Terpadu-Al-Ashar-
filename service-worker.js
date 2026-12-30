@@ -1,71 +1,69 @@
-/* LENTERA PWA V1.1 — identitas terpisah; cache terbatas untuk app shell saja. */
+/* LENTERA PWA Service Worker — Hybrid Smart Cache Optimization V2.0 */
 'use strict';
+
 const CACHE_PREFIX = 'lentera-pwa-';
-const CACHE_NAME = 'lentera-pwa-v1-1';
+const CACHE_NAME = CACHE_PREFIX + 'v2-0';
 const APP_SHELL = [
+  './',
   './index.html',
   './manifest.json',
   './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-192-maskable.png',
-  './icons/icon-512-maskable.png'
+  './LENTERA_SmartCache_IndexedDB_V1_1.js'
 ];
+const STATIC_ASSETS = new Set(APP_SHELL.map(function (path) {
+  return new URL(path, self.registration.scope).href;
+}));
 
-self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting())
-  );
+self.addEventListener('install', function (event) {
+  event.waitUntil(caches.open(CACHE_NAME).then(function (cache) {
+    return cache.addAll(APP_SHELL);
+  }).then(function () { return self.skipWaiting(); }));
 });
 
-self.addEventListener('activate', event => {
-  event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-      .map(key => caches.delete(key)));
-    await self.clients.claim();
-  })());
+self.addEventListener('activate', function (event) {
+  event.waitUntil(caches.keys().then(function (keys) {
+    return Promise.all(keys.map(function (key) {
+      return key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME ? caches.delete(key) : Promise.resolve(false);
+    }));
+  }).then(function () { return self.clients.claim(); }));
 });
 
-self.addEventListener('fetch', event => {
+self.addEventListener('fetch', function (event) {
   const request = event.request;
-  if (request.method !== 'GET') return; // POST/API tidak pernah di-cache.
+  if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  const scopeUrl = new URL(self.registration.scope);
-  if (url.origin !== scopeUrl.origin) return; // Google Fonts/CDN/API eksternal lewat jaringan.
+  if (url.origin !== self.location.origin) return;
+  // Jangan pernah menyimpan respons API/autentikasi ke Cache API.
   if (url.pathname.includes('/api/') || url.searchParams.has('action')) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith((async () => {
-      try {
-        const response = await fetch(request);
-        if (response && response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(new URL('./index.html', scopeUrl).href, response.clone());
-        }
-        return response;
-      } catch (error) {
-        const cached = await caches.match(new URL('./index.html', scopeUrl).href);
-        if (cached) return cached;
-        return new Response('LENTERA sedang offline. Hubungkan perangkat ke internet lalu coba kembali.', {
+    event.respondWith(fetch(request).then(function (response) {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then(function (cache) { cache.put('./index.html', copy); });
+      }
+      return response;
+    }).catch(function () {
+      return caches.match('./index.html').then(function (cached) {
+        return cached || new Response('LENTERA sedang offline. Silakan sambungkan kembali ke internet.', {
           status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' }
         });
-      }
-    })());
+      });
+    }));
     return;
   }
 
-  // Hanya file app-shell lokal yang tercantum dalam allowlist boleh disimpan.
-  const allowed = APP_SHELL.map(path => new URL(path, scopeUrl).href);
-  if (!allowed.includes(url.href)) return;
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    const response = await fetch(request);
-    if (response && response.ok) await cache.put(request, response.clone());
-    return response;
-  })());
+  if (STATIC_ASSETS.has(url.href)) {
+    event.respondWith(caches.match(request).then(function (cached) {
+      if (cached) return cached;
+      return fetch(request).then(function (response) {
+        if (response && response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then(function (cache) { cache.put(request, copy); });
+        }
+        return response;
+      });
+    }));
+  }
 });
