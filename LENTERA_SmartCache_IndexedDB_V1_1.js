@@ -293,6 +293,27 @@
     return true;
   }
 
+  async function clearModule(scopeInput, moduleName) {
+    const scope = buildScope(scopeInput);
+    const identity = scope.userId + '|' + scope.role;
+    const targetModule = normalizePart(moduleName).toLowerCase();
+    if (!DATA_STORES.has(targetModule)) {
+      throw new Error('Object Store tidak diizinkan: ' + moduleName);
+    }
+
+    await transaction([targetModule], 'readwrite', function (tx) {
+      const index = tx.objectStore(targetModule).index('userIdentity');
+      const request = index.openCursor(global.IDBKeyRange.only(identity));
+      request.onsuccess = function () {
+        const cursor = request.result;
+        if (!cursor) return;
+        if (cursor.value && cursor.value.moduleName === targetModule) cursor.delete();
+        cursor.continue();
+      };
+    });
+    return true;
+  }
+
   async function clearUser(scopeInput) {
     const scope = buildScope(scopeInput);
     const identity = scope.userId + '|' + scope.role;
@@ -389,6 +410,7 @@
     put: put,
     get: get,
     remove: remove,
+    clearModule: clearModule,
     clearUser: clearUser,
     clearExpired: clearExpired,
     setMeta: setMeta,
