@@ -1,39 +1,20 @@
 /* ============================================================================
- * LENTERA SMART CACHE — IndexedDB Module V1
- * DEV implementation module.
- *
- * Responsibilities:
- * - Cache only structured application data (never authentication tokens).
- * - Isolate every record by user, role, academic year, module, class, subject.
- * - Enforce a 24-hour TTL by default.
- * - Provide scoped invalidation and account cleanup.
- *
- * Load this file before the main LENTERA application script.
- * This module does not change backend authorization or permit offline writes.
- * ========================================================================== */
+ * LENTERA SMART CACHE — IndexedDB Module V1.2
+ * ========================================================================= */
 (function (global) {
   'use strict';
 
   const DB_NAME = 'LENTERA_LOCAL_DB';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
-  const SCHEMA_VERSION = 1;
+  const SCHEMA_VERSION = 2;
 
   const STORES = [
-    'app_meta',
-    'dashboard',
-    'materi',
-    'tugas',
-    'evaluasi',
-    'user_private'
+    'app_meta', 'dashboard', 'materi', 'tugas', 'evaluasi', 'user_private'
   ];
 
   const DATA_STORES = new Set([
-    'dashboard',
-    'materi',
-    'tugas',
-    'evaluasi',
-    'user_private'
+    'dashboard', 'materi', 'tugas', 'evaluasi', 'user_private'
   ]);
 
   let dbPromise = null;
@@ -60,11 +41,8 @@
 
   function scopeId(scope) {
     return [
-      scope.userId,
-      scope.role,
-      scope.taId,
-      scope.classId,
-      scope.subjectId
+      scope.userId, scope.role, scope.taId,
+      scope.classId, scope.subjectId
     ].join('|');
   }
 
@@ -81,6 +59,7 @@
 
     dbPromise = new Promise(function (resolve, reject) {
       if (!global.indexedDB) {
+        dbPromise = null;
         reject(new Error('Browser tidak mendukung IndexedDB.'));
         return;
       }
@@ -89,49 +68,60 @@
 
       request.onupgradeneeded = function (event) {
         const database = event.target.result;
+        const tx = event.target.transaction;
 
         STORES.forEach(function (storeName) {
           const store = database.objectStoreNames.contains(storeName)
-            ? event.target.transaction.objectStore(storeName)
+            ? tx.objectStore(storeName)
             : database.createObjectStore(storeName, {
                 keyPath: storeName === 'app_meta' ? 'key' : 'cacheKey'
               });
 
-          // Pastikan indeks baru tetap ditambahkan saat upgrade dari skema V1.
           if (storeName !== 'app_meta') {
-            if (!store.indexNames.contains('userScope')) {
-              store.createIndex('userScope', 'userScope', { unique: false });
-            }
-            if (!store.indexNames.contains('userIdentity')) {
-              store.createIndex('userIdentity', 'userIdentity', { unique: false });
-            }
-            if (!store.indexNames.contains('expiresAt')) {
-              store.createIndex('expiresAt', 'expiresAt', { unique: false });
-            }
-            if (!store.indexNames.contains('moduleName')) {
-              store.createIndex('moduleName', 'moduleName', { unique: false });
-            }
+            [
+              ['userScope', 'userScope'],
+              ['userIdentity', 'userIdentity'],
+              ['expiresAt', 'expiresAt'],
+              ['moduleName', 'moduleName']
+            ].forEach(function (definition) {
+              if (!store.indexNames.contains(definition[0])) {
+                store.createIndex(
+                  definition[0],
+                  definition[1],
+                  { unique: false }
+                );
+              }
+            });
           }
         });
       };
 
       request.onsuccess = function () {
         const database = request.result;
+
         database.onversionchange = function () {
           database.close();
           dbPromise = null;
         };
+
         resolve(database);
       };
 
       request.onerror = function () {
         dbPromise = null;
-        reject(request.error || new Error('Gagal membuka IndexedDB LENTERA.'));
+        reject(request.error ||
+          new Error('Gagal membuka IndexedDB LENTERA.'));
       };
 
       request.onblocked = function () {
-        console.warn('[LENTERA Smart Cache] Upgrade database tertahan oleh tab lain.');
+        console.warn(
+          '[LENTERA Smart Cache] Upgrade tertahan. Tutup tab LENTERA lain.'
+        );
       };
+    });
+
+    dbPromise.catch(function () {
+      dbPromise = null;
     });
 
     return dbPromise;
@@ -140,23 +130,38 @@
   function transaction(storeNames, mode, callback) {
     return openDatabase().then(function (database) {
       return new Promise(function (resolve, reject) {
-        const tx = database.transaction(storeNames, mode);
-        let result;
+        let tx;
 
         try {
-          result = callback(tx);
+          tx = database.transaction(storeNames, mode);
         } catch (error) {
-          try { tx.abort(); } catch (_) {}
           reject(error);
           return;
         }
 
-        tx.oncomplete = function () { resolve(result); };
-        tx.onerror = function () {
-          reject(tx.error || new Error('Transaksi IndexedDB gagal.'));
+        let result;
+        let callbackError = null;
+
+        try {
+          result = callback(tx);
+        } catch (error) {
+          callbackError = error;
+          try { tx.abort(); } catch (_) {}
+        }
+
+        tx.oncomplete = function () {
+          if (callbackError) reject(callbackError);
+          else resolve(result);
         };
+
+        tx.onerror = function () {
+          reject(tx.error || callbackError ||
+            new Error('Transaksi IndexedDB gagal.'));
+        };
+
         tx.onabort = function () {
-          reject(tx.error || new Error('Transaksi IndexedDB dibatalkan.'));
+          reject(tx.error || callbackError ||
+            new Error('Transaksi IndexedDB dibatalkan.'));
         };
       });
     });
@@ -164,11 +169,30 @@
 
   function requestResult(request) {
     return new Promise(function (resolve, reject) {
-      request.onsuccess = function () { resolve(request.result); };
+      request.onsuccess = function () {
+        resolve(request.result);
+      };
+
       request.onerror = function () {
-        reject(request.error || new Error('Operasi IndexedDB gagal.'));
+        reject(request.error ||
+          new Error('Operasi IndexedDB gagal.'));
       };
     });
+  }
+
+  function resolveTtl(options) {
+    if (!options ||
+        !Object.prototype.hasOwnProperty.call(options, 'ttlMs')) {
+      return DEFAULT_TTL_MS;
+    }
+
+    const ttl = Number(options.ttlMs);
+
+    if (!Number.isFinite(ttl) || ttl < 0) {
+      throw new Error('ttlMs harus berupa angka nol atau lebih.');
+    }
+
+    return ttl;
   }
 
   async function put(storeName, scopeInput, itemKey, data, options) {
@@ -176,9 +200,14 @@
       throw new Error('Object Store tidak diizinkan: ' + storeName);
     }
 
+    if (typeof data === 'undefined') {
+      throw new Error('Data cache tidak boleh undefined.');
+    }
+
     const scope = buildScope(scopeInput);
     const now = Date.now();
-    const ttl = Math.max(0, Number(options && options.ttlMs) || DEFAULT_TTL_MS);
+    const ttl = resolveTtl(options);
+
     const record = {
       cacheKey: makeCacheKey(scope, storeName, itemKey),
       userScope: scopeId(scope),
@@ -215,20 +244,26 @@
 
     const scope = buildScope(scopeInput);
     const key = makeCacheKey(scope, storeName, itemKey);
-    const record = await transaction([storeName], 'readonly', function (tx) {
-      return requestResult(tx.objectStore(storeName).get(key));
-    });
+
+    const record = await transaction(
+      [storeName],
+      'readonly',
+      function (tx) {
+        return requestResult(tx.objectStore(storeName).get(key));
+      }
+    );
 
     if (!record) return null;
 
-    // Defend against malformed or cross-account records.
     if (record.userScope !== scopeId(scope) ||
         record.userId !== scope.userId ||
         record.role !== scope.role) {
       return null;
     }
 
-    const expired = !record.expiresAt || Date.now() > record.expiresAt;
+    const expired = !Number.isFinite(record.expiresAt) ||
+      Date.now() >= record.expiresAt;
+
     if (expired && !(options && options.allowExpired === true)) {
       return null;
     }
@@ -258,36 +293,64 @@
     return true;
   }
 
+  async function clearModule(scopeInput, moduleName) {
+    const scope = buildScope(scopeInput);
+    const identity = scope.userId + '|' + scope.role;
+    const targetModule = normalizePart(moduleName).toLowerCase();
+    if (!DATA_STORES.has(targetModule)) {
+      throw new Error('Object Store tidak diizinkan: ' + moduleName);
+    }
+
+    await transaction([targetModule], 'readwrite', function (tx) {
+      const index = tx.objectStore(targetModule).index('userIdentity');
+      const request = index.openCursor(global.IDBKeyRange.only(identity));
+      request.onsuccess = function () {
+        const cursor = request.result;
+        if (!cursor) return;
+        if (cursor.value && cursor.value.moduleName === targetModule) cursor.delete();
+        cursor.continue();
+      };
+    });
+    return true;
+  }
+
   async function clearUser(scopeInput) {
     const scope = buildScope(scopeInput);
     const identity = scope.userId + '|' + scope.role;
 
-    await transaction(Array.from(DATA_STORES), 'readwrite', function (tx) {
-      DATA_STORES.forEach(function (storeName) {
-        const store = tx.objectStore(storeName);
-        const index = store.index('userIdentity');
-        const request = index.openCursor(IDBKeyRange.only(identity));
+    await transaction(
+      Array.from(DATA_STORES),
+      'readwrite',
+      function (tx) {
+        DATA_STORES.forEach(function (storeName) {
+          const index = tx.objectStore(storeName).index('userIdentity');
+          const request = index.openCursor(
+            global.IDBKeyRange.only(identity)
+          );
 
-        request.onsuccess = function () {
-          const cursor = request.result;
-          if (!cursor) return;
-          cursor.delete();
-          cursor.continue();
-        };
-      });
-    });
+          request.onsuccess = function () {
+            const cursor = request.result;
+            if (!cursor) return;
+            cursor.delete();
+            cursor.continue();
+          };
+        });
+      }
+    );
 
     return true;
   }
 
   async function clearExpired() {
     const storeNames = Array.from(DATA_STORES);
+    const now = Date.now();
 
     await transaction(storeNames, 'readwrite', function (tx) {
       storeNames.forEach(function (storeName) {
-        const store = tx.objectStore(storeName);
-        const index = store.index('expiresAt');
-        const request = index.openCursor(IDBKeyRange.upperBound(Date.now()));
+        const index = tx.objectStore(storeName).index('expiresAt');
+        const request = index.openCursor(
+          global.IDBKeyRange.upperBound(now)
+        );
 
         request.onsuccess = function () {
           const cursor = request.result;
@@ -309,21 +372,27 @@
         updatedAt: Date.now()
       });
     });
+
     return true;
   }
 
   async function getMeta(key) {
-    const record = await transaction(['app_meta'], 'readonly', function (tx) {
-      return requestResult(tx.objectStore('app_meta').get(String(key)));
-    });
+    const record = await transaction(
+      ['app_meta'],
+      'readonly',
+      function (tx) {
+        return requestResult(
+          tx.objectStore('app_meta').get(String(key))
+        );
+      }
+    );
+
     return record ? record.value : null;
   }
 
   async function clearAll() {
-    const storeNames = STORES.slice();
-
-    await transaction(storeNames, 'readwrite', function (tx) {
-      storeNames.forEach(function (storeName) {
+    await transaction(STORES.slice(), 'readwrite', function (tx) {
+      STORES.forEach(function (storeName) {
         tx.objectStore(storeName).clear();
       });
     });
@@ -341,6 +410,7 @@
     put: put,
     get: get,
     remove: remove,
+    clearModule: clearModule,
     clearUser: clearUser,
     clearExpired: clearExpired,
     setMeta: setMeta,
