@@ -792,8 +792,56 @@
       'restoreDatabaseFromBackup', 'saveEvaluasi', 'saveMasterKelas', 'saveMasterMapel',
       'saveMasterTahunAjaran', 'saveMateri', 'savePengumuman', 'savePenugasanGuru',
       'saveSoalEvaluasi', 'saveSystemSettings', 'saveTugas', 'saveUser', 'useRegularEvaluationQuestionsForRemedial',
-      'submitEvaluasiSiswa', 'submitTugasSiswa', 'startOrResumeEvaluasiSession', 'saveEvaluasiProgress', 'recordEvaluasiViolation'
+      'submitEvaluasiSiswa', 'submitTugasSiswa', 'startOrResumeEvaluasiSession', 'saveEvaluasiProgress', 'recordEvaluasiViolation',
+      'createRemedial', 'setRemedialStatus', 'startRemedialAttempt'
     ]);
+
+    // Cache per modul. Mutasi yang tidak tercantum memakai fallback clearUser()
+    // agar konsistensi data tetap lebih diutamakan daripada cache retention.
+    const SMART_CACHE_INVALIDATION_MAP = {
+      saveMateri: ['materi', 'dashboard'], deleteMateri: ['materi', 'dashboard'], recordMateriProgress: ['materi', 'dashboard'],
+      saveTugas: ['tugas', 'dashboard'], deleteTugas: ['tugas', 'dashboard'], gradeTugasSiswa: ['tugas', 'dashboard'], submitTugasSiswa: ['tugas', 'dashboard'],
+      saveEvaluasi: ['evaluasi', 'dashboard'], deleteEvaluasi: ['evaluasi', 'dashboard'], saveSoalEvaluasi: ['evaluasi'], deleteSoalEvaluasi: ['evaluasi'],
+      importBankSoalCsv: ['evaluasi'], submitEvaluasiSiswa: ['evaluasi', 'dashboard'], startOrResumeEvaluasiSession: ['evaluasi', 'dashboard'],
+      saveEvaluasiProgress: ['evaluasi', 'dashboard'], recordEvaluasiViolation: ['evaluasi', 'dashboard'],
+      createRemedial: ['evaluasi', 'dashboard'], setRemedialStatus: ['evaluasi', 'dashboard'], startRemedialAttempt: ['evaluasi', 'dashboard'],
+      useRegularEvaluationQuestionsForRemedial: ['evaluasi', 'dashboard'],
+      savePengumuman: ['dashboard'], deletePengumuman: ['dashboard'], saveSystemSettings: ['dashboard'],
+      saveMasterTahunAjaran: ['dashboard'], saveMasterKelas: ['dashboard'], saveMasterMapel: ['dashboard'],
+      saveUser: ['dashboard'], deleteUser: ['dashboard'], importUsersCsv: ['dashboard']
+    };
+
+    const SMART_CACHE_REVALIDATION_IN_FLIGHT = new Map();
+    const SMART_CACHE_REVISION = new Map();
+
+    function getSmartCacheRevisionKey(ctx) {
+      return [ctx.scope.userId, ctx.scope.role, ctx.store].join('|');
+    }
+
+    function bumpSmartCacheRevision(user, stores) {
+      if (!user) return;
+      stores.forEach(function (store) {
+        const key = [user.id || user.id_user || user.username, user.role, store].join('|');
+        SMART_CACHE_REVISION.set(key, (SMART_CACHE_REVISION.get(key) || 0) + 1);
+      });
+    }
+
+    function invalidateLENTERASmartCacheAfterMutation(fnName, user) {
+      if (!user || !window.LENTERASmartCache) return Promise.resolve();
+      const stores = SMART_CACHE_INVALIDATION_MAP[fnName];
+      if (!stores || !stores.length) {
+        bumpSmartCacheRevision(user, ['dashboard', 'materi', 'tugas', 'evaluasi']);
+        return window.LENTERASmartCache.clearUser({
+          userId: user.id || user.id_user || user.username, role: user.role
+        });
+      }
+      bumpSmartCacheRevision(user, stores);
+      return Promise.all(stores.map(function (store) {
+        return window.LENTERASmartCache.clearModule({
+          userId: user.id || user.id_user || user.username, role: user.role
+        }, store);
+      }));
+    }
 
     function invalidateRouteViewCache() {
       APP_STATE.routeViewCache = {};
@@ -914,7 +962,7 @@
       const scope = {
         userId: user.id || user.id_user || user.username,
         role: user.role,
-        taId: filter.id_ta || args[1] || APP_STATE.activeTaId || '_',
+        taId: filter.id_ta || APP_STATE.activeTaId || '_',
         classId: filter.id_kelas || user.id_kelas || '_',
         subjectId: filter.id_mapel || '_'
       };
@@ -943,18 +991,28 @@
     }
 
     function revalidateLENTERASmartCache(fnName, args, ctx, requestEpoch, requestToken) {
-      if (!ctx || !window.LENTERASmartCache) return;
-      fetch('https://lentera-api-gateway.eza-digital.workers.dev/', {
+      if (!ctx || !window.LENTERASmartCache) return Promise.resolve();
+      const key = [getSmartCacheRevisionKey(ctx), ctx.scope.taId, ctx.scope.classId, ctx.scope.subjectId, ctx.itemKey].join('|');
+      if (SMART_CACHE_REVALIDATION_IN_FLIGHT.has(key)) return SMART_CACHE_REVALIDATION_IN_FLIGHT.get(key);
+      const revisionKey = getSmartCacheRevisionKey(ctx);
+      const capturedRevision = SMART_CACHE_REVISION.get(revisionKey) || 0;
+      const task = fetch('https://lentera-api-gateway.eza-digital.workers.dev/', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: fnName, args: Array.isArray(args) ? args : [] })
       }).then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error('HTTP ' + r.status); return JSON.parse(t); }); })
         .then(function (response) {
           if (requestEpoch !== APP_STATE.sessionEpoch || (requestToken && requestToken !== APP_STATE.token)) return;
+          if ((SMART_CACHE_REVISION.get(revisionKey) || 0) !== capturedRevision) return;
           if (isSessionExpiredResponse(response)) { showSessionExpiredModal(response.message); return; }
-          if (response && response.success === true) saveLENTERASmartCache(fnName, args, response, ctx).then(function () {
-            window.dispatchEvent(new CustomEvent('lentera:smart-cache-updated', { detail: { action: fnName, store: ctx.store } }));
+          if (response && response.success === true) return saveLENTERASmartCache(fnName, args, response, ctx).then(function () {
+            if ((SMART_CACHE_REVISION.get(revisionKey) || 0) === capturedRevision) {
+              window.dispatchEvent(new CustomEvent('lentera:smart-cache-updated', { detail: { action: fnName, store: ctx.store } }));
+            }
           });
-        }).catch(function (error) { console.info('[LENTERA Smart Cache] Revalidasi latar gagal:', error && error.message); });
+        }).catch(function (error) { console.info('[LENTERA Smart Cache] Revalidasi latar gagal:', error && error.message); })
+        .finally(function () { if (SMART_CACHE_REVALIDATION_IN_FLIGHT.get(key) === task) SMART_CACHE_REVALIDATION_IN_FLIGHT.delete(key); });
+      SMART_CACHE_REVALIDATION_IN_FLIGHT.set(key, task);
+      return task;
     }
 
     function callServer(fnName, args, options) {
@@ -1052,12 +1110,10 @@
               resolve(response);
               return;
             }
-            if (APP_STATE.token && DATA_MUTATION_FUNCTIONS.has(fnName) && (!response || response.success !== false)) {
+            if (APP_STATE.token && DATA_MUTATION_FUNCTIONS.has(fnName) && response && response.success === true) {
               invalidateRouteViewCache();
-              const mutatingUser = APP_STATE.user;
-              if (mutatingUser && window.LENTERASmartCache) window.LENTERASmartCache.clearUser({
-                userId: mutatingUser.id || mutatingUser.id_user || mutatingUser.username, role: mutatingUser.role
-              }).catch(function (error) { console.warn('[LENTERA Smart Cache] Invalidasi setelah mutasi gagal:', error); });
+              invalidateLENTERASmartCacheAfterMutation(fnName, APP_STATE.user)
+                .catch(function (error) { console.warn('[LENTERA Smart Cache] Invalidasi setelah mutasi gagal:', error); });
             }
             resolve(response);
             finishNavigationRequestOnce();
@@ -6222,6 +6278,6 @@ function renderNilaiDanLaporanView(container) {
   }, { once: true });
 })();
 </script>
-<script src="./LENTERA_SmartCache_IndexedDB_V1_1.js"></script>
+<script src="./LENTERA_SmartCache_IndexedDB_V1_2.js"></script>
 </body>
 </html>
