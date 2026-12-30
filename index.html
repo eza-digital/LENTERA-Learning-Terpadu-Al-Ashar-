@@ -923,23 +923,38 @@
       return { store: store, scope: scope, itemKey: itemKey };
     }
 
-    function saveLENTERASmartCache(fnName, args, response) {
-      const ctx = getLENTERASmartCacheContext(fnName, args);
+    function saveLENTERASmartCache(fnName, args, response, capturedContext) {
+      const ctx = capturedContext || getLENTERASmartCacheContext(fnName, args);
       if (!ctx || !response || response.success !== true || !window.LENTERASmartCache) return Promise.resolve();
-      return window.LENTERASmartCache.put(ctx.store, ctx.scope, ctx.itemKey, response)
+      const ttlByStore = { dashboard: 300000, materi: 1800000, tugas: 300000, evaluasi: 300000 };
+      return window.LENTERASmartCache.put(ctx.store, ctx.scope, ctx.itemKey, response, { ttlMs: ttlByStore[ctx.store] || 300000 })
         .catch(function (error) { console.warn('[LENTERA Smart Cache] Gagal menyimpan cache:', error); });
     }
 
-    function readLENTERASmartCache(fnName, args) {
-      const ctx = getLENTERASmartCacheContext(fnName, args);
+    function readLENTERASmartCache(fnName, args, capturedContext, allowExpired) {
+      const ctx = capturedContext || getLENTERASmartCacheContext(fnName, args);
       if (!ctx || !window.LENTERASmartCache) return Promise.resolve(null);
-      return window.LENTERASmartCache.get(ctx.store, ctx.scope, ctx.itemKey, { allowExpired: true })
+      return window.LENTERASmartCache.get(ctx.store, ctx.scope, ctx.itemKey, { allowExpired: allowExpired === true })
         .then(function (record) {
           if (!record || !record.data || record.data.success !== true) return null;
-          const cached = Object.assign({}, record.data, { _fromSmartCache: true, _cacheExpired: record.expired });
-          return cached;
+          return Object.assign({}, record.data, { _fromSmartCache: true, _cacheExpired: record.expired, _cacheSavedAt: record.savedAt });
         })
         .catch(function (error) { console.warn('[LENTERA Smart Cache] Gagal membaca cache:', error); return null; });
+    }
+
+    function revalidateLENTERASmartCache(fnName, args, ctx, requestEpoch, requestToken) {
+      if (!ctx || !window.LENTERASmartCache) return;
+      fetch('https://lentera-api-gateway.eza-digital.workers.dev/', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: fnName, args: Array.isArray(args) ? args : [] })
+      }).then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error('HTTP ' + r.status); return JSON.parse(t); }); })
+        .then(function (response) {
+          if (requestEpoch !== APP_STATE.sessionEpoch || (requestToken && requestToken !== APP_STATE.token)) return;
+          if (isSessionExpiredResponse(response)) { showSessionExpiredModal(response.message); return; }
+          if (response && response.success === true) saveLENTERASmartCache(fnName, args, response, ctx).then(function () {
+            window.dispatchEvent(new CustomEvent('lentera:smart-cache-updated', { detail: { action: fnName, store: ctx.store } }));
+          });
+        }).catch(function (error) { console.info('[LENTERA Smart Cache] Revalidasi latar gagal:', error && error.message); });
     }
 
     function callServer(fnName, args, options) {
@@ -981,6 +996,19 @@
       }
 
       return new Promise(function (resolve, reject) {
+        const cacheContext = getLENTERASmartCacheContext(fnName, args);
+        const cacheEligible = !!cacheContext && !isSessionIndependent && !DATA_MUTATION_FUNCTIONS.has(fnName) && !!requestToken;
+        if (cacheEligible) {
+          readLENTERASmartCache(fnName, args, cacheContext, false).then(function (cachedResponse) {
+            if (cachedResponse && !isStaleSessionRequest()) {
+              finishProcessLoaderOnce(); finishNavigationRequestOnce(); resolve(cachedResponse);
+              revalidateLENTERASmartCache(fnName, args, cacheContext, requestEpoch, requestToken);
+            } else if (!isStaleSessionRequest()) continueWithNetwork();
+          });
+          return;
+        }
+        continueWithNetwork();
+        function continueWithNetwork() {
         const LENTERA_API_ENDPOINT = 'https://lentera-api-gateway.eza-digital.workers.dev/';
         const requestBody = {
           action: fnName,
@@ -1007,7 +1035,8 @@
               if (!response || typeof response !== 'object') {
                 throw new Error('Server mengembalikan respons kosong atau tidak valid.');
               }
-              return saveLENTERASmartCache(fnName, args, response).then(function () { return response; });
+              if (isStaleSessionRequest()) return response;
+              return saveLENTERASmartCache(fnName, args, response, cacheContext).then(function () { return response; });
             });
           })
           .then(function (response) {
@@ -1025,6 +1054,10 @@
             }
             if (APP_STATE.token && DATA_MUTATION_FUNCTIONS.has(fnName) && (!response || response.success !== false)) {
               invalidateRouteViewCache();
+              const mutatingUser = APP_STATE.user;
+              if (mutatingUser && window.LENTERASmartCache) window.LENTERASmartCache.clearUser({
+                userId: mutatingUser.id || mutatingUser.id_user || mutatingUser.username, role: mutatingUser.role
+              }).catch(function (error) { console.warn('[LENTERA Smart Cache] Invalidasi setelah mutasi gagal:', error); });
             }
             resolve(response);
             finishNavigationRequestOnce();
@@ -1035,7 +1068,7 @@
               finishNavigationRequestOnce();
               return;
             }
-            readLENTERASmartCache(fnName, args).then(function (cachedResponse) {
+            readLENTERASmartCache(fnName, args, cacheContext, true).then(function (cachedResponse) {
               finishProcessLoaderOnce();
               if (cachedResponse && APP_STATE.token === requestToken) {
                 showToast('Koneksi terganggu. Menampilkan data tersimpan; data mungkin belum terbaru.', 'warning');
@@ -1048,6 +1081,7 @@
               finishNavigationRequestOnce();
             });
           });
+        }
       });
     }
 
