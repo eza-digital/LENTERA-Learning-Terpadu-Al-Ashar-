@@ -371,6 +371,7 @@
         </span>
         <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight" id="login-app-name">LENTERA</h1>
         <p class="text-xs sm:text-sm font-medium text-sky-700 mt-0.5" id="login-app-fullname">Learning Terpadu Al-'Ashar</p>
+        <p class="text-[11px] text-slate-500 mt-1 leading-relaxed" id="login-app-description"></p>
         <p class="text-xs text-slate-500 mt-1 italic" id="login-app-slogan">"Terangi Ilmu, Bangun Generasi Berprestasi."</p>
       </div>
 
@@ -650,6 +651,7 @@
       school: {
         appName: 'LENTERA',
         appFullName: "Learning Terpadu Al-'Ashar",
+        appDescription: "",
         namaSekolah: "SDS ISLAM AL 'ASHAR",
         sloganSekolah: 'Terangi Ilmu, Bangun Generasi Berprestasi.',
         logoUrl: '',
@@ -764,12 +766,82 @@
       }
     }
 
+    let LENTERA_DYNAMIC_MANIFEST_URL = null;
+
+    function applyGlobalApplicationBranding(cfg) {
+      const appName = String(cfg.appName || 'LENTERA').trim();
+      const appFullName = String(cfg.appFullName || "Learning Terpadu Al-'Ashar").trim();
+      const appDescription = String(cfg.appDescription || '').trim();
+      const schoolName = String(cfg.namaSekolah || "SDS ISLAM AL 'ASHAR").trim();
+
+      document.title = appName + ' | ' + appFullName;
+      document.querySelectorAll('meta[name="application-name"]').forEach(function (el) {
+        el.setAttribute('content', appName);
+      });
+      document.querySelectorAll('meta[name="apple-mobile-web-app-title"]').forEach(function (el) {
+        el.setAttribute('content', appName);
+      });
+      let descriptionMeta = document.querySelector('meta[name="description"]');
+      if (!descriptionMeta) {
+        descriptionMeta = document.createElement('meta');
+        descriptionMeta.setAttribute('name', 'description');
+        document.head.appendChild(descriptionMeta);
+      }
+      descriptionMeta.setAttribute('content', appDescription || appFullName);
+
+      document.querySelectorAll('.lentera-loading-brand').forEach(function (el) {
+        el.textContent = appName;
+      });
+      document.querySelectorAll('.lentera-loading-fullname').forEach(function (el) {
+        el.textContent = appFullName;
+      });
+      document.querySelectorAll('.lentera-loading-school').forEach(function (el) {
+        el.textContent = schoolName;
+      });
+      setText('loading-text', 'Memuat data ' + appName + '...');
+
+      // Manifest runtime mengikuti branding terbaru dari backend. Browser dapat
+      // tetap menampilkan metadata lama pada aplikasi PWA yang sudah terpasang.
+      const manifestLink = document.querySelector('link[rel="manifest"]');
+      if (manifestLink && window.Blob && window.URL && URL.createObjectURL) {
+        const appBasePath = new URL('./', window.location.href).pathname;
+        const appBaseUrl = window.location.origin + appBasePath;
+        const manifest = {
+          id: appBasePath,
+          name: appName + ' — ' + appFullName,
+          short_name: appName,
+          description: appDescription || appFullName,
+          start_url: appBaseUrl,
+          scope: appBaseUrl,
+          display: 'standalone',
+          orientation: 'any',
+          theme_color: '#047857',
+          background_color: '#f8fafc',
+          icons: [
+            { src: appBaseUrl + 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+            { src: appBaseUrl + 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }
+          ]
+        };
+        try {
+          const nextUrl = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' }));
+          const previousUrl = LENTERA_DYNAMIC_MANIFEST_URL;
+          manifestLink.href = nextUrl;
+          LENTERA_DYNAMIC_MANIFEST_URL = nextUrl;
+          if (previousUrl) URL.revokeObjectURL(previousUrl);
+        } catch (err) {
+          console.warn('[LENTERA] Gagal memperbarui manifest dinamis:', err);
+        }
+      }
+    }
+
     function applyPublicLoginBranding(cfg) {
       APP_STATE.school = Object.assign({}, APP_STATE.school, cfg);
       setText('login-school-name', cfg.namaSekolah || "SDS ISLAM AL 'ASHAR");
       setText('login-app-name', cfg.appName || 'LENTERA');
       setText('login-app-fullname', cfg.appFullName || "Learning Terpadu Al-'Ashar");
+      setText('login-app-description', cfg.appDescription || '');
       setText('login-app-slogan', '"' + (cfg.sloganSekolah || 'Terangi Ilmu, Bangun Generasi Berprestasi.') + '"');
+      applyGlobalApplicationBranding(cfg);
 
       if (cfg.logoUrl) {
         renderLogoIntoContainer('login-logo-wrapper', cfg.logoUrl, 'w-full h-full object-contain rounded-[1.25rem] bg-white p-1.5');
@@ -1397,6 +1469,7 @@
       const u = APP_STATE.user;
 
       setText('sidebar-app-name', s.appName || 'LENTERA');
+      applyGlobalApplicationBranding(s);
       setText('sidebar-school-name', s.namaSekolah || "SDS ISLAM AL 'ASHAR");
       setText('sidebar-role-badge', u.role);
 
@@ -5487,6 +5560,25 @@ function renderNilaiDanLaporanView(container) {
             '<p class="text-xs sm:text-sm text-slate-500 mt-0.5">Identitas sekolah, logo resmi, master kelas/mapel, backup Google Drive, dan reset data aman.</p>' +
           '</div>' +
 
+          /* Identitas Aplikasi Global */
+          '<form class="bento-card p-5 space-y-3.5" onsubmit="submitSaveApplicationBranding(event)">' +
+            '<div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 border-b border-slate-100 pb-2">' +
+              '<div><h3 class="font-bold text-base text-slate-900">Identitas Aplikasi</h3>' +
+              '<p class="text-xs text-slate-500 mt-1">Mengatur nama dan deskripsi aplikasi secara global.</p></div>' +
+              '<span class="self-start px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[10px] font-bold">GLOBAL BRANDING</span>' +
+            '</div>' +
+            '<div class="grid grid-cols-1 md:grid-cols-2 gap-3">' +
+              '<div><label class="block text-xs font-bold text-slate-600 mb-1">Nama Aplikasi</label>' +
+              '<input id="set-app-name" type="text" maxlength="60" required value="' + escapeHtml(s.appName || 'LENTERA') + '" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold" /></div>' +
+              '<div><label class="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap Aplikasi</label>' +
+              '<input id="set-app-fullname" type="text" maxlength="160" required value="' + escapeHtml(s.appFullName || "Learning Terpadu Al-'Ashar") + '" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" /></div>' +
+            '</div>' +
+            '<div><label class="block text-xs font-bold text-slate-600 mb-1">Deskripsi Aplikasi</label>' +
+            '<textarea id="set-app-description" rows="3" maxlength="500" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm resize-y" placeholder="Jelaskan fungsi dan tujuan aplikasi...">' + escapeHtml(s.appDescription || '') + '</textarea>' +
+            '<p class="text-[10px] text-slate-400 mt-1">Maksimal 500 karakter. Digunakan pada identitas login, metadata browser, dan PWA.</p></div>' +
+            '<button type="submit" class="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md">Simpan Identitas Aplikasi</button>' +
+          '</form>' +
+
           '<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">' +
             /* Identitas Sekolah & Logo */
             '<form class="lg:col-span-7 bento-card p-5 space-y-3.5" onsubmit="submitSaveSystemSettings(event)">' +
@@ -5555,6 +5647,38 @@ function renderNilaiDanLaporanView(container) {
         '</div>';
 
       loadBackupFilesList();
+    }
+
+    function submitSaveApplicationBranding(event) {
+      event.preventDefault();
+      const payload = {
+        APP_NAME: document.getElementById('set-app-name').value.trim(),
+        APP_FULL_NAME: document.getElementById('set-app-fullname').value.trim(),
+        APP_DESCRIPTION: document.getElementById('set-app-description').value.trim()
+      };
+
+      if (!payload.APP_NAME || !payload.APP_FULL_NAME) {
+        showToast('Nama aplikasi dan nama lengkap wajib diisi.', 'warning');
+        return;
+      }
+
+      callServer('saveSystemSettings', [APP_STATE.token, payload], {
+        showLoader: true,
+        loaderText: 'Menyimpan identitas aplikasi...'
+      }).then(function (res) {
+        if (res && res.success) {
+          showToast('Identitas aplikasi berhasil diperbarui.', 'success');
+          // Ambil ulang konfigurasi publik agar login, browser title, dan PWA
+          // langsung menggunakan nilai yang baru disimpan di SETTINGS.
+          return callServer('getPublicAppConfig', [], { showLoader: false }).then(function (cfgRes) {
+            if (cfgRes && cfgRes.success && cfgRes.data) applyPublicLoginBranding(cfgRes.data);
+            return loadInitialAuthenticatedState(APP_STATE.token, APP_STATE.activeTaId, false);
+          });
+        }
+        showToast((res && res.message) || 'Gagal menyimpan identitas aplikasi.', 'error');
+      }).catch(function (err) {
+        showToast((err && err.message) || 'Terjadi kendala saat menyimpan identitas aplikasi.', 'error');
+      });
     }
 
     async function submitSaveSystemSettings(event) {
